@@ -13,6 +13,8 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
   const [loading, setLoading] = useState(true)
   const [winner, setWinner] = useState('')
   const [copied, setCopied] = useState(false)
+  const [proSide, setProSide] = useState('PRO')
+  const [conSide, setConSide] = useState('CON')
 
   const bg = dark ? 'bg-gray-950' : 'bg-white'
   const text = dark ? 'text-white' : 'text-gray-900'
@@ -34,6 +36,22 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
         setDebate(foundDebate)
         setRounds(roundsData.rounds || [])
         calculateWinner(roundsData.rounds || [])
+
+        // Extract sides from topic
+        if (foundDebate?.topic) {
+          const topic = foundDebate.topic
+          const separators = [' vs ', ' or ', ' versus ', ' against ', ' vs. ']
+          for (const sep of separators) {
+            if (topic.toLowerCase().includes(sep)) {
+              const parts = topic.split(new RegExp(sep, 'i'))
+              if (parts.length === 2) {
+                setProSide(parts[0].trim())
+                setConSide(parts[1].trim())
+                break
+              }
+            }
+          }
+        }
       } catch (err) {
         console.error(err)
       } finally {
@@ -71,9 +89,7 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
       navigator.clipboard.writeText(url).then(() => {
         setCopied(true)
         setTimeout(() => setCopied(false), 2000)
-      }).catch(() => {
-        fallbackCopy(url)
-      })
+      }).catch(() => fallbackCopy(url))
     } else {
       fallbackCopy(url)
     }
@@ -95,11 +111,12 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
 
   const verdictColor = winner === 'PRO' ? 'border-green-500' : winner === 'CON' ? 'border-red-500' : 'border-yellow-500'
   const verdictText = winner === 'PRO' ? 'text-green-600' : winner === 'CON' ? 'text-red-600' : 'text-yellow-600'
+  const winnerName = winner === 'PRO' ? proSide : winner === 'CON' ? conSide : 'Draw'
 
   return (
     <main className={`min-h-screen ${bg} ${text} transition-colors duration-300`}>
 
-      <nav className={`border-b ${border} px-8 py-4 flex items-center justify-between`}>
+      <nav className={`sticky top-0 z-50 border-b ${border} px-8 py-4 flex items-center justify-between ${bg}`}>
         <div className="flex items-center gap-2">
           <Swords className="text-purple-600" size={24} />
           <span className="font-bold text-xl">Debate Arena</span>
@@ -125,7 +142,6 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
 
         {!loading && debate && (
           <>
-            {/* Header */}
             <div className="text-center mb-12">
               <span className={`text-sm font-semibold px-3 py-1 rounded-full mb-4 inline-block ${debate.status === 'completed' ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'}`}>
                 {debate.status}
@@ -142,18 +158,18 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
             <div className={`border ${border} rounded-xl p-6 mb-8`}>
               <p className="font-bold mb-4 text-center">Agent Flow</p>
               <div className="flex items-center justify-center gap-2 flex-wrap">
-                <div className={`${card} border ${border} rounded-xl px-4 py-3 text-center`}>
-                  <p className="text-purple-600 font-bold text-sm">Orchestrator</p>
-                  <p className={`${muted} text-xs`}>Controls flow</p>
+                <div className="bg-purple-600 rounded-xl px-4 py-3 text-center">
+                  <p className="text-white font-bold text-sm">Orchestrator</p>
+                  <p className="text-purple-200 text-xs">Controls flow</p>
                 </div>
                 <div className={`${muted} text-lg`}>→</div>
                 <div className="flex flex-col gap-2">
                   <div className="bg-green-50 border border-green-200 rounded-xl px-4 py-3 text-center">
-                    <p className="text-green-600 font-bold text-sm">PRO Agent</p>
+                    <p className="text-green-600 font-bold text-sm">{proSide}</p>
                     <p className="text-green-500 text-xs">Argues in favour</p>
                   </div>
                   <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-3 text-center">
-                    <p className="text-red-600 font-bold text-sm">CON Agent</p>
+                    <p className="text-red-600 font-bold text-sm">{conSide}</p>
                     <p className="text-red-500 text-xs">Argues against</p>
                   </div>
                 </div>
@@ -178,10 +194,20 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
 
             {rounds.map((round: any) => (
               <div key={round.id} className="mb-12">
-                <div className="text-center mb-6">
-                  <span className="bg-purple-100 text-purple-700 font-bold px-4 py-2 rounded-full text-sm">
+                <div className="text-center mb-4">
+                  <span className="bg-purple-600 text-white font-bold px-6 py-2 rounded-full text-base">
                     Round {round.round_number} of 4
                   </span>
+                </div>
+
+                {/* Orchestrator box */}
+                <div className="bg-purple-600 rounded-xl p-4 mb-4 text-center">
+                  <p className="text-purple-200 text-xs mb-1">Orchestrator</p>
+                  <p className="font-semibold text-sm text-white">
+                    {round.round_number === 1 ? 'Opening arguments — both sides make their case' :
+                     round.round_number === 4 ? 'Final round — closing arguments' :
+                     `Round ${round.round_number} — rebuttals and counter-arguments`}
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
@@ -192,9 +218,11 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
                     >
                       <div className="flex items-center gap-2 mb-3">
                         <div className={`w-3 h-3 rounded-full ${arg.speaker === 'PRO' ? 'bg-green-500' : 'bg-red-500'}`}></div>
-                        <span className={`font-bold ${arg.speaker === 'PRO' ? 'text-green-600' : 'text-red-600'}`}>{arg.speaker} Agent</span>
+                        <span className={`font-bold text-base ${arg.speaker === 'PRO' ? 'text-green-600' : 'text-red-600'}`}>
+                          {arg.speaker === 'PRO' ? proSide : conSide}
+                        </span>
                       </div>
-                      <p className={`${text} leading-relaxed`}>{arg.content}</p>
+                      <p className={`${text} leading-relaxed text-base`}>{arg.content}</p>
                     </div>
                   ))}
                 </div>
@@ -207,7 +235,9 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
                       <div className="grid grid-cols-2 gap-4 mb-3">
                         {['PRO', 'CON'].map(side => (
                           <div key={side}>
-                            <p className={`font-semibold text-sm mb-2 ${side === 'PRO' ? 'text-green-600' : 'text-red-600'}`}>{side}</p>
+                            <p className={`font-semibold text-sm mb-2 ${side === 'PRO' ? 'text-green-600' : 'text-red-600'}`}>
+                              {side === 'PRO' ? proSide : conSide}
+                            </p>
                             {Object.entries(side === 'PRO' ? (scores.PRO || scores.pro || {}) : (scores.CON || scores.con || {})).map(([key, val]: any) => (
                               typeof val === 'number' && (
                                 <div key={key} className="flex items-center gap-2 mb-1">
@@ -224,7 +254,7 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
                       </div>
                       {scores.roundWinner && (
                         <p className={`text-center text-sm font-bold ${scores.roundWinner === 'PRO' ? 'text-green-600' : scores.roundWinner === 'CON' ? 'text-red-600' : 'text-yellow-600'}`}>
-                          Round winner: {scores.roundWinner}
+                          Round winner: {scores.roundWinner === 'PRO' ? proSide : scores.roundWinner === 'CON' ? conSide : scores.roundWinner}
                         </p>
                       )}
                       {scores.conclusion && (
@@ -241,7 +271,7 @@ export default function DebateDetailPage({ params }: { params: Promise<{ id: str
               <div className={`border-2 ${verdictColor} rounded-xl p-8 text-center mb-4`}>
                 <p className={`${muted} text-sm mb-2`}>Final Verdict</p>
                 <h2 className={`text-3xl font-bold ${verdictText}`}>
-                  {winner === 'DRAW' ? "It's a Draw!" : `${winner} Wins!`}
+                  {winner === 'DRAW' ? "It's a Draw!" : `${winnerName} Wins!`}
                 </h2>
                 <p className={`${muted} text-sm mt-2`}>Based on cumulative judge scores across all rounds</p>
               </div>
