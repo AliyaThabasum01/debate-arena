@@ -1,7 +1,7 @@
 'use client'
 
-import { useState } from 'react'
-import { Swords, ChevronLeft, Sun, Moon, Send, Eye, MessageSquare, ChevronRight } from 'lucide-react'
+import { useState, useRef } from 'react'
+import { Swords, ChevronLeft, Sun, Moon, Send, Eye, MessageSquare, ChevronRight, RefreshCw, Copy } from 'lucide-react'
 import Link from 'next/link'
 import { useTheme } from '../context'
 
@@ -15,6 +15,7 @@ type Round = {
   userArgument?: string
   proReply?: string
   conReply?: string
+  skipped?: boolean
 }
 
 type Stage = 'setup' | 'choose-side' | 'debating' | 'finished'
@@ -24,17 +25,27 @@ export default function DebatePage() {
   const [stage, setStage] = useState<Stage>('setup')
   const [mode, setMode] = useState<'watch' | 'argue'>('watch')
   const [topic, setTopic] = useState('')
+  const [proSide, setProSide] = useState('')
+  const [conSide, setConSide] = useState('')
+  const proSideRef = useRef('')
+  const conSideRef = useRef('')
   const [userSide, setUserSide] = useState<'PRO' | 'CON' | ''>('')
+  const [userReason, setUserReason] = useState('')
   const [debateId, setDebateId] = useState('')
   const [rounds, setRounds] = useState<Round[]>([])
   const [currentRound, setCurrentRound] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [extractingLoading, setExtractingLoading] = useState(false)
   const [userArg, setUserArg] = useState('')
   const [submittingArg, setSubmittingArg] = useState(false)
   const [debateHistory, setDebateHistory] = useState('')
   const [finalWinner, setFinalWinner] = useState('')
   const [finalConclusion, setFinalConclusion] = useState('')
   const [conclusionLoading, setConclusionLoading] = useState(false)
+  const [votes, setVotes] = useState<{[key: number]: string}>({})
+  const [voteReasons, setVoteReasons] = useState<{[key: number]: string}>({})
+  const [submittedVoteReasons, setSubmittedVoteReasons] = useState<{[key: number]: boolean}>({})
+  const [copied, setCopied] = useState(false)
 
   const bg = dark ? 'bg-gray-950' : 'bg-white'
   const text = dark ? 'text-white' : 'text-gray-900'
@@ -63,13 +74,13 @@ export default function DebatePage() {
         Object.values(human).forEach((v: any) => { if (typeof v === 'number') humanTotal += v })
       } catch {}
     })
-    if (humanTotal > proTotal && humanTotal > conTotal) return 'HUMAN'
-    if (proTotal > conTotal) return 'PRO'
-    if (conTotal > proTotal) return 'CON'
-    return 'DRAW'
+    if (humanTotal > proTotal && humanTotal > conTotal) return 'You'
+    if (proTotal > conTotal) return proSideRef.current
+    if (conTotal > proTotal) return conSideRef.current
+    return 'Draw'
   }
 
-  async function fetchFinalConclusion(winner: string, history: string) {
+  async function fetchFinalConclusion(winner: string, history: string, currentDebateId: string) {
     setConclusionLoading(true)
     try {
       const response = await fetch('/api/debate', {
@@ -79,13 +90,16 @@ export default function DebatePage() {
           topic,
           generateConclusion: true,
           winner,
-          debateHistory: history
+          debateHistory: history,
+          proSide: proSideRef.current,
+          conSide: conSideRef.current,
+          debateId: currentDebateId
         })
       })
       const data = await response.json()
-      setFinalConclusion(data.conclusion || '')
-    } catch (err) {
-      console.error(err)
+      setFinalConclusion(data.conclusion || `Winner: ${winner}\n\nBased on cumulative scores across all 4 rounds, ${winner} made the stronger overall case.`)
+    } catch {
+      setFinalConclusion(`Winner: ${winner}\n\nBased on cumulative scores across all 4 rounds, ${winner} made the stronger overall case.`)
     } finally {
       setConclusionLoading(false)
     }
@@ -93,15 +107,41 @@ export default function DebatePage() {
 
   async function startDebate() {
     if (!topic.trim()) return
+
     if (mode === 'argue') {
+      setExtractingLoading(true)
+      try {
+        const res = await fetch('/api/debate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic, extractOnly: true })
+        })
+        const data = await res.json()
+        if (data.proSide) {
+          proSideRef.current = data.proSide
+          conSideRef.current = data.conSide
+          setProSide(data.proSide)
+          setConSide(data.conSide)
+        }
+      } catch {}
+      setExtractingLoading(false)
       setStage('choose-side')
       return
     }
+
     setRounds([])
     setCurrentRound(0)
     setDebateHistory('')
     setFinalWinner('')
     setFinalConclusion('')
+    setProSide('')
+    setConSide('')
+    setVotes({})
+    setVoteReasons({})
+    setSubmittedVoteReasons({})
+    setCopied(false)
+    proSideRef.current = ''
+    conSideRef.current = ''
     await runRound(1, '', '', [])
   }
 
@@ -112,6 +152,10 @@ export default function DebatePage() {
     setDebateHistory('')
     setFinalWinner('')
     setFinalConclusion('')
+    setVotes({})
+    setVoteReasons({})
+    setSubmittedVoteReasons({})
+    setCopied(false)
     await runRound(1, '', '', [])
   }
 
@@ -127,13 +171,22 @@ export default function DebatePage() {
           topic,
           round: roundNum,
           debateHistory: history,
-          debateId: currentDebateId || undefined
+          debateId: currentDebateId || undefined,
+          proSide: proSideRef.current || undefined,
+          conSide: conSideRef.current || undefined
         })
       })
       const data = await response.json()
 
       const newDebateId = currentDebateId || data.debateId
       setDebateId(newDebateId)
+
+      if (!currentDebateId && data.proSide) {
+        proSideRef.current = data.proSide
+        conSideRef.current = data.conSide
+        setProSide(data.proSide)
+        setConSide(data.conSide)
+      }
 
       const newRound: Round = {
         round: roundNum,
@@ -148,7 +201,7 @@ export default function DebatePage() {
       setRounds(updatedRounds)
       setCurrentRound(roundNum)
 
-      const newHistory = history + `\nRound ${roundNum}:\nPRO: ${data.round.pro}\nCON: ${data.round.con}\n`
+      const newHistory = history + `\nRound ${roundNum}:\n${proSideRef.current}: ${data.round.pro}\n${conSideRef.current}: ${data.round.con}\n`
       setDebateHistory(newHistory)
 
       if (mode === 'watch') {
@@ -158,7 +211,7 @@ export default function DebatePage() {
           const winner = getWinnerFromRounds(updatedRounds)
           setFinalWinner(winner)
           setStage('finished')
-          await fetchFinalConclusion(winner, newHistory)
+          await fetchFinalConclusion(winner, newHistory, newDebateId)
         }
       } else {
         setLoading(false)
@@ -188,8 +241,10 @@ export default function DebatePage() {
           pro: currentRoundData.pro,
           con: currentRoundData.con,
           userArgument: userArg,
-          userSide,
-          roundId: currentRoundData.roundId
+          userSide: userSide === 'PRO' ? proSideRef.current : conSideRef.current,
+          roundId: currentRoundData.roundId,
+          proSide: proSideRef.current,
+          conSide: conSideRef.current
         })
       })
       const data = await response.json()
@@ -208,7 +263,7 @@ export default function DebatePage() {
         const winner = getWinnerFromRounds(updatedRounds)
         setFinalWinner(winner)
         setStage('finished')
-        await fetchFinalConclusion(winner, debateHistory)
+        await fetchFinalConclusion(winner, debateHistory, debateId)
       }
 
     } catch (err) {
@@ -218,6 +273,29 @@ export default function DebatePage() {
     }
   }
 
+  async function skipRound() {
+    const updatedRounds = rounds.map(r =>
+      r.round === currentRound ? { ...r, skipped: true } : r
+    )
+    setRounds(updatedRounds)
+
+    if (currentRound < 4) {
+      await runRound(currentRound + 1, debateId, debateHistory, updatedRounds)
+    } else {
+      const winner = getWinnerFromRounds(updatedRounds)
+      setFinalWinner(winner)
+      setStage('finished')
+      await fetchFinalConclusion(winner, debateHistory, debateId)
+    }
+  }
+
+  function copyLink() {
+    const link = `${window.location.origin}/watch/${debateId}`
+    navigator.clipboard.writeText(link)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
   function resetDebate() {
     setStage('setup')
     setRounds([])
@@ -225,24 +303,45 @@ export default function DebatePage() {
     setDebateId('')
     setDebateHistory('')
     setUserSide('')
+    setUserReason('')
     setFinalWinner('')
     setFinalConclusion('')
     setTopic('')
     setUserArg('')
+    setProSide('')
+    setConSide('')
+    setVotes({})
+    setVoteReasons({})
+    setSubmittedVoteReasons({})
+    setCopied(false)
+    proSideRef.current = ''
+    conSideRef.current = ''
   }
 
-  const verdictColor = finalWinner === 'PRO' ? 'border-green-500' : finalWinner === 'CON' ? 'border-red-500' : finalWinner === 'HUMAN' ? 'border-purple-500' : 'border-yellow-500'
-  const verdictText = finalWinner === 'PRO' ? 'text-green-600' : finalWinner === 'CON' ? 'text-red-600' : finalWinner === 'HUMAN' ? 'text-purple-600' : 'text-yellow-600'
+  function vote(round: number, side: string) {
+    setVotes(prev => ({ ...prev, [round]: side }))
+  }
+
+  const displayProSide = proSide || proSideRef.current || 'Side A'
+  const displayConSide = conSide || conSideRef.current || 'Side B'
+  const verdictColor = finalWinner === 'Draw' ? 'border-yellow-500' : finalWinner === 'You' ? 'border-purple-500' : 'border-green-500'
+  const verdictText = finalWinner === 'Draw' ? 'text-yellow-600' : finalWinner === 'You' ? 'text-purple-600' : 'text-green-600'
+  const isDebating = stage === 'debating' || stage === 'finished'
 
   return (
     <main className={`min-h-screen ${bg} ${text} transition-colors duration-300`}>
 
-      <nav className={`border-b ${border} px-8 py-4 flex items-center justify-between`}>
+      <nav className={`sticky top-0 z-50 border-b ${border} px-8 py-4 flex items-center justify-between ${bg}`}>
         <div className="flex items-center gap-2">
           <Swords className="text-purple-600" size={24} />
           <span className="font-bold text-xl">Debate Arena</span>
         </div>
         <div className="flex items-center gap-4">
+          {isDebating && (
+            <button onClick={resetDebate} className={`flex items-center gap-2 text-sm font-semibold px-4 py-2 rounded-lg border ${border} ${card} hover:border-purple-400 transition-colors`}>
+              <RefreshCw size={14} /> New Debate
+            </button>
+          )}
           <button onClick={() => setDark(!dark)} className={`p-2 rounded-lg ${card} border ${border}`}>
             {dark ? <Sun size={18} /> : <Moon size={18} />}
           </button>
@@ -259,42 +358,31 @@ export default function DebatePage() {
           <div className="max-w-2xl mx-auto">
             <h1 className="text-4xl font-bold text-center mb-2">Debate Arena</h1>
             <p className={`${muted} text-center mb-8`}>Choose your mode and enter a topic</p>
-
             <div className={`flex gap-2 p-1 rounded-xl border ${border} ${card} mb-8`}>
-              <button
-                onClick={() => setMode('watch')}
-                className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-lg font-semibold transition-colors ${mode === 'watch' ? 'bg-purple-600 text-white' : muted}`}
-              >
+              <button onClick={() => setMode('watch')} className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-lg font-semibold transition-colors ${mode === 'watch' ? 'bg-purple-600 text-white' : muted}`}>
                 <Eye size={18} /> Watch Mode
               </button>
-              <button
-                onClick={() => setMode('argue')}
-                className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-lg font-semibold transition-colors ${mode === 'argue' ? 'bg-purple-600 text-white' : muted}`}
-              >
+              <button onClick={() => setMode('argue')} className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-lg font-semibold transition-colors ${mode === 'argue' ? 'bg-purple-600 text-white' : muted}`}>
                 <MessageSquare size={18} /> Argue Mode
               </button>
             </div>
-
             <p className={`${muted} text-center text-sm mb-8`}>
-              {mode === 'watch'
-                ? 'Watch AI agents debate across 4 rounds and see who wins'
-                : 'Choose a side and argue with AI agents across 4 rounds. Get scored by the judge!'}
+              {mode === 'watch' ? 'Watch AI agents debate across 4 rounds and vote on who you think is winning' : 'Choose a side and argue with AI agents across 4 rounds. Get scored by the judge!'}
             </p>
-
             <input
               type="text"
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && startDebate()}
-              placeholder="Enter a controversial topic..."
+              placeholder="e.g. Figma vs Adobe XD, Is social media harmful?"
               className={`w-full border ${border} ${card} ${text} rounded-xl p-4 text-lg focus:outline-none focus:border-purple-500 mb-4`}
             />
             <button
               onClick={startDebate}
-              disabled={!topic.trim()}
+              disabled={!topic.trim() || extractingLoading}
               className="w-full bg-purple-600 hover:bg-purple-700 disabled:bg-gray-300 text-white font-bold py-4 rounded-xl text-lg flex items-center justify-center gap-2"
             >
-              Start Debate <ChevronRight size={20} />
+              {extractingLoading ? 'Analysing topic...' : <>Start Debate <ChevronRight size={20} /></>}
             </button>
           </div>
         )}
@@ -306,96 +394,147 @@ export default function DebatePage() {
               <p className={`${muted} text-xs`}>Topic</p>
               <p className="font-bold text-lg">{topic}</p>
             </div>
-
             <h2 className="text-3xl font-bold mb-2">Choose Your Side</h2>
             <p className={`${muted} mb-8`}>Which position will you defend across 4 rounds?</p>
-
-            <div className="grid grid-cols-2 gap-4 mb-8">
-              <button
-                onClick={() => setUserSide('PRO')}
-                className={`p-6 rounded-xl border-2 transition-colors ${userSide === 'PRO' ? 'border-green-500 bg-green-50' : `border ${border} ${card}`}`}
-              >
+            <div className="grid grid-cols-2 gap-4 mb-6">
+              <button onClick={() => setUserSide('PRO')} className={`p-6 rounded-xl border-2 transition-colors ${userSide === 'PRO' ? 'border-green-500 bg-green-50' : `border ${border} ${card}`}`}>
                 <div className="w-4 h-4 bg-green-500 rounded-full mx-auto mb-3"></div>
-                <p className="font-bold text-green-600 text-lg">PRO</p>
-                <p className={`${muted} text-sm mt-1`}>Argue IN FAVOUR of the topic</p>
+                <p className="font-bold text-green-600 text-lg">{displayProSide}</p>
+                <p className={`${muted} text-sm mt-1`}>Argue for this side</p>
               </button>
-              <button
-                onClick={() => setUserSide('CON')}
-                className={`p-6 rounded-xl border-2 transition-colors ${userSide === 'CON' ? 'border-red-500 bg-red-50' : `border ${border} ${card}`}`}
-              >
+              <button onClick={() => setUserSide('CON')} className={`p-6 rounded-xl border-2 transition-colors ${userSide === 'CON' ? 'border-red-500 bg-red-50' : `border ${border} ${card}`}`}>
                 <div className="w-4 h-4 bg-red-500 rounded-full mx-auto mb-3"></div>
-                <p className="font-bold text-red-600 text-lg">CON</p>
-                <p className={`${muted} text-sm mt-1`}>Argue AGAINST the topic</p>
+                <p className="font-bold text-red-600 text-lg">{displayConSide}</p>
+                <p className={`${muted} text-sm mt-1`}>Argue for this side</p>
               </button>
             </div>
-
-            <button
-              onClick={confirmSide}
-              disabled={!userSide}
-              className="w-full bg-purple-600 hover:bg-purple-700 disabled:bg-gray-300 text-white font-bold py-4 rounded-xl text-lg"
-            >
+            <div className="mb-6 text-left">
+              <p className={`${muted} text-sm mb-2`}>Why are you choosing this side? <span className="text-xs">(optional)</span></p>
+              <input
+                type="text"
+                value={userReason}
+                onChange={(e) => setUserReason(e.target.value)}
+                placeholder="Share your reason..."
+                className={`w-full border ${border} ${card} ${text} rounded-xl p-3 text-sm focus:outline-none focus:border-purple-500`}
+              />
+            </div>
+            <button onClick={confirmSide} disabled={!userSide} className="w-full bg-purple-600 hover:bg-purple-700 disabled:bg-gray-300 text-white font-bold py-4 rounded-xl text-lg">
               Start Debating
             </button>
           </div>
         )}
 
         {/* DEBATING */}
-        {(stage === 'debating' || stage === 'finished') && (
+        {isDebating && (
           <div>
             <div className="text-center mb-8">
               <div className={`${card} border ${border} rounded-xl p-3 inline-block mb-4`}>
                 <p className={`${muted} text-xs`}>Topic</p>
                 <p className="font-bold">{topic}</p>
               </div>
-              <div className="flex justify-center gap-2">
+              <div className="flex justify-center gap-2 mb-4">
                 {[1, 2, 3, 4].map(r => (
                   <div key={r} className="flex items-center gap-2">
-                    <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${
-                      r < currentRound ? 'bg-purple-600 text-white' :
-                      r === currentRound ? 'bg-purple-200 text-purple-700 border-2 border-purple-600' :
-                      `${card} border ${border} ${muted}`
-                    }`}>
+                    <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold ${r < currentRound ? 'bg-purple-600 text-white' : r === currentRound ? 'bg-purple-200 text-purple-700 border-2 border-purple-600' : `${card} border ${border} ${muted}`}`}>
                       {r}
                     </div>
                     {r < 4 && <div className={`w-8 h-0.5 ${r < currentRound ? 'bg-purple-600' : 'bg-gray-200'}`}></div>}
                   </div>
                 ))}
               </div>
+              {displayProSide !== 'Side A' && (
+                <div className="flex justify-center gap-6">
+                  <div className="flex items-center gap-2">
+                    <div className="w-3 h-3 bg-green-500 rounded-full"></div>
+                    <span className="text-sm font-semibold text-green-600">{displayProSide}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="w-3 h-3 bg-red-500 rounded-full"></div>
+                    <span className="text-sm font-semibold text-red-600">{displayConSide}</span>
+                  </div>
+                </div>
+              )}
+              {userReason && mode === 'argue' && (
+                <p className={`${muted} text-xs mt-3 italic`}>Your reason: "{userReason}"</p>
+              )}
             </div>
 
             {rounds.map((round, index) => (
               <div key={round.round} className="mb-12">
-                <div className="text-center mb-6">
-                  <span className="bg-purple-100 text-purple-700 font-bold px-4 py-1 rounded-full text-sm">
+
+                {/* Round badge — big purple */}
+                <div className="text-center mb-4">
+                  <span className="bg-purple-600 text-white font-bold px-6 py-2 rounded-full text-base">
                     Round {round.round} of 4
                   </span>
                 </div>
 
-                <div className={`${card} border ${border} rounded-xl p-4 mb-4 text-center`}>
-                  <p className={`${muted} text-xs mb-1`}>Orchestrator</p>
-                  <p className="font-semibold text-sm">
+                {/* Orchestrator box — purple */}
+                <div className="bg-purple-600 rounded-xl p-4 mb-4 text-center">
+                  <p className="text-purple-200 text-xs mb-1">Orchestrator</p>
+                  <p className="font-semibold text-sm text-white">
                     {round.round === 1 ? 'Opening arguments — both sides make their case' :
                      round.round === 4 ? 'Final round — closing arguments' :
                      `Round ${round.round} — rebuttals and counter-arguments`}
                   </p>
                 </div>
 
+                {/* Arguments — normal size text */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                   <div className={`border border-green-200 ${dark ? 'bg-green-900/20' : 'bg-green-50'} rounded-xl p-6`}>
                     <div className="flex items-center gap-2 mb-3">
                       <div className="w-3 h-3 bg-green-500 rounded-full"></div>
-                      <span className="font-bold text-green-600">PRO Agent</span>
+                      <span className="font-bold text-green-600 text-base">{displayProSide}</span>
                     </div>
-                    <p className={`${text} leading-relaxed text-sm`}>{round.pro}</p>
+                    <p className={`${text} leading-relaxed text-base`}>{round.pro}</p>
                   </div>
                   <div className={`border border-red-200 ${dark ? 'bg-red-900/20' : 'bg-red-50'} rounded-xl p-6`}>
                     <div className="flex items-center gap-2 mb-3">
                       <div className="w-3 h-3 bg-red-500 rounded-full"></div>
-                      <span className="font-bold text-red-600">CON Agent</span>
+                      <span className="font-bold text-red-600 text-base">{displayConSide}</span>
                     </div>
-                    <p className={`${text} leading-relaxed text-sm`}>{round.con}</p>
+                    <p className={`${text} leading-relaxed text-base`}>{round.con}</p>
                   </div>
                 </div>
+
+                {/* Audience Vote — Watch Mode */}
+                {mode === 'watch' && (
+                  <div className={`border ${border} rounded-xl p-4 mb-4 text-center`}>
+                    <p className={`${muted} text-sm mb-3`}>Who do you think is winning this round?</p>
+                    <div className="flex justify-center gap-3 mb-3">
+                      <button onClick={() => vote(round.round, displayProSide)} className={`px-5 py-2 rounded-lg text-sm font-semibold transition-colors ${votes[round.round] === displayProSide ? 'bg-green-500 text-white' : `${card} border ${border} hover:border-green-400`}`}>
+                        {displayProSide}
+                      </button>
+                      <button onClick={() => vote(round.round, displayConSide)} className={`px-5 py-2 rounded-lg text-sm font-semibold transition-colors ${votes[round.round] === displayConSide ? 'bg-red-500 text-white' : `${card} border ${border} hover:border-red-400`}`}>
+                        {displayConSide}
+                      </button>
+                    </div>
+                    {votes[round.round] && !submittedVoteReasons[round.round] && (
+                      <div className="mt-2">
+                        <p className={`${muted} text-xs mb-2`}>You voted: <span className="font-bold">{votes[round.round]}</span></p>
+                        <input
+                          type="text"
+                          value={voteReasons[round.round] || ''}
+                          onChange={(e) => setVoteReasons(prev => ({ ...prev, [round.round]: e.target.value }))}
+                          placeholder="Why do you think so? (optional)"
+                          className={`w-full border ${border} ${card} ${text} rounded-lg p-2 text-xs focus:outline-none focus:border-purple-500 mb-2`}
+                        />
+                        <button
+                          onClick={() => setSubmittedVoteReasons(prev => ({ ...prev, [round.round]: true }))}
+                          className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold py-2 px-4 rounded-lg"
+                        >
+                          Submit
+                        </button>
+                      </div>
+                    )}
+                    {submittedVoteReasons[round.round] && (
+                      <p className={`${muted} text-xs mt-2`}>
+                        Voted: <span className="font-bold">{votes[round.round]}</span>
+                        {voteReasons[round.round] && ` — "${voteReasons[round.round]}"`}
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 {round.factChecks && (round.factChecks.pro?.length > 0 || round.factChecks.con?.length > 0) && (
                   <div className={`border ${border} rounded-xl p-4 mb-4`}>
@@ -404,15 +543,11 @@ export default function DebatePage() {
                       {['pro', 'con'].map(side => (
                         <div key={side}>
                           <p className={`text-xs font-semibold mb-2 ${side === 'pro' ? 'text-green-600' : 'text-red-600'}`}>
-                            {side.toUpperCase()} claims
+                            {side === 'pro' ? displayProSide : displayConSide} claims
                           </p>
                           {round.factChecks[side as 'pro' | 'con']?.map((fc: any, i: number) => (
                             <div key={i} className={`mb-2 p-2 rounded-lg ${card} border ${border}`}>
-                              <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                                fc.verdict === 'verified' ? 'bg-green-100 text-green-700' :
-                                fc.verdict === 'disputed' ? 'bg-red-100 text-red-700' :
-                                'bg-yellow-100 text-yellow-700'
-                              }`}>
+                              <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${fc.verdict === 'verified' ? 'bg-green-100 text-green-700' : fc.verdict === 'disputed' ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'}`}>
                                 {fc.verdict}
                               </span>
                               <p className={`${muted} text-xs mt-1`}>{fc.claim}</p>
@@ -424,36 +559,57 @@ export default function DebatePage() {
                   </div>
                 )}
 
+                {/* Argue Mode */}
                 {mode === 'argue' && (
                   <div className={`border border-purple-200 ${dark ? 'bg-purple-900/10' : 'bg-purple-50'} rounded-xl p-4 mb-4`}>
-                    <p className="font-bold text-purple-600 text-sm mb-1">Your turn — arguing for {userSide}</p>
-                    {!round.userArgument ? (
+                    <p className="font-bold text-purple-600 text-sm mb-3">Your turn — arguing for {userSide === 'PRO' ? displayProSide : displayConSide}</p>
+
+                    {round.skipped ? (
+                      <div className={`p-3 rounded-lg ${card} border ${border}`}>
+                        <p className={`${muted} text-sm italic`}>You skipped this round.</p>
+                      </div>
+                    ) : !round.userArgument ? (
                       index === rounds.length - 1 && !loading ? (
-                        <div className="flex gap-2 mt-3">
-                          <input
-                            type="text"
+                        <div>
+                          <textarea
                             value={userArg}
                             onChange={(e) => setUserArg(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && submitUserArgument()}
-                            placeholder={`Make your ${userSide} argument...`}
-                            className={`flex-1 border ${border} ${card} ${text} rounded-xl p-3 text-sm focus:outline-none focus:border-purple-500`}
+                            placeholder={`Make your argument for ${userSide === 'PRO' ? displayProSide : displayConSide}...`}
+                            rows={3}
+                            className={`w-full border ${border} ${card} ${text} rounded-xl p-3 text-sm focus:outline-none focus:border-purple-500 mb-3 resize-none`}
                           />
+                          {/* Skip and I agree FIRST */}
+                          <div className="flex gap-2 mb-2">
+                            <button
+                              onClick={skipRound}
+                              className={`flex-1 py-2 rounded-lg text-sm font-semibold border ${border} ${card} hover:border-gray-400 transition-colors`}
+                            >
+                              Skip this round
+                            </button>
+                            <button
+                              onClick={() => setUserArg(`I agree with ${userSide === 'PRO' ? displayProSide : displayConSide} and fully support their argument.`)}
+                              className={`flex-1 py-2 rounded-lg text-sm font-semibold border ${border} ${card} hover:border-purple-400 transition-colors`}
+                            >
+                              I agree with {userSide === 'PRO' ? displayProSide : displayConSide}
+                            </button>
+                          </div>
+                          {/* Submit LAST */}
                           <button
                             onClick={submitUserArgument}
-                            disabled={submittingArg}
-                            className="bg-purple-600 hover:bg-purple-700 disabled:bg-gray-300 text-white font-bold py-3 px-4 rounded-xl flex items-center gap-1 text-sm"
+                            disabled={submittingArg || !userArg.trim()}
+                            className="w-full bg-purple-600 hover:bg-purple-700 disabled:bg-gray-300 text-white font-bold py-3 rounded-xl flex items-center justify-center gap-2 text-sm"
                           >
                             <Send size={14} />
-                            {submittingArg ? '...' : 'Submit'}
+                            {submittingArg ? 'Submitting...' : 'Submit Argument'}
                           </button>
                         </div>
                       ) : null
                     ) : (
-                      <div className="space-y-3 mt-3">
+                      <div className="space-y-3">
                         <div className={`border border-purple-200 ${dark ? 'bg-purple-900/20' : 'bg-purple-50'} rounded-xl p-3`}>
                           <div className="flex items-center gap-2 mb-1">
                             <div className="w-2 h-2 bg-purple-500 rounded-full"></div>
-                            <span className="font-bold text-purple-600 text-sm">You ({userSide})</span>
+                            <span className="font-bold text-purple-600 text-sm">You ({userSide === 'PRO' ? displayProSide : displayConSide})</span>
                           </div>
                           <p className={`${text} text-sm`}>{round.userArgument}</p>
                         </div>
@@ -461,7 +617,7 @@ export default function DebatePage() {
                           <div className={`border border-green-200 ${dark ? 'bg-green-900/20' : 'bg-green-50'} rounded-xl p-3`}>
                             <div className="flex items-center gap-2 mb-1">
                               <div className="w-2 h-2 bg-green-500 rounded-full"></div>
-                              <span className="font-bold text-green-600 text-sm">PRO responds to you</span>
+                              <span className="font-bold text-green-600 text-sm">{displayProSide} responds</span>
                             </div>
                             <p className={`${text} text-sm`}>{round.proReply}</p>
                           </div>
@@ -470,7 +626,7 @@ export default function DebatePage() {
                           <div className={`border border-red-200 ${dark ? 'bg-red-900/20' : 'bg-red-50'} rounded-xl p-3`}>
                             <div className="flex items-center gap-2 mb-1">
                               <div className="w-2 h-2 bg-red-500 rounded-full"></div>
-                              <span className="font-bold text-red-600 text-sm">CON responds to you</span>
+                              <span className="font-bold text-red-600 text-sm">{displayConSide} responds</span>
                             </div>
                             <p className={`${text} text-sm`}>{round.conReply}</p>
                           </div>
@@ -484,17 +640,14 @@ export default function DebatePage() {
                                 {['PRO', 'CON', 'HUMAN'].map(side => (
                                   <div key={side}>
                                     <p className={`text-xs font-bold mb-1 ${side === 'PRO' ? 'text-green-600' : side === 'CON' ? 'text-red-600' : 'text-purple-600'}`}>
-                                      {side === 'HUMAN' ? 'You' : side}
+                                      {side === 'PRO' ? displayProSide : side === 'CON' ? displayConSide : 'You'}
                                     </p>
                                     {Object.entries(scores[side] || {}).map(([key, val]: any) => (
                                       typeof val === 'number' && (
                                         <div key={key} className="flex items-center gap-1 mb-1">
                                           <span className={`${muted} text-xs w-16 capitalize`}>{key}</span>
                                           <div className={`flex-1 h-1.5 ${dark ? 'bg-gray-700' : 'bg-gray-200'} rounded-full`}>
-                                            <div
-                                              className={`h-1.5 rounded-full ${side === 'PRO' ? 'bg-green-500' : side === 'CON' ? 'bg-red-500' : 'bg-purple-500'}`}
-                                              style={{ width: `${val * 10}%` }}
-                                            />
+                                            <div className={`h-1.5 rounded-full ${side === 'PRO' ? 'bg-green-500' : side === 'CON' ? 'bg-red-500' : 'bg-purple-500'}`} style={{ width: `${val * 10}%` }} />
                                           </div>
                                           <span className="text-xs font-bold">{val}</span>
                                         </div>
@@ -504,8 +657,8 @@ export default function DebatePage() {
                                 ))}
                               </div>
                               {scores.roundWinner && (
-                                <p className={`text-center text-sm font-bold mt-2 ${scores.roundWinner === 'PRO' ? 'text-green-600' : scores.roundWinner === 'CON' ? 'text-red-600' : 'text-purple-600'}`}>
-                                  Round winner: {scores.roundWinner === 'HUMAN' ? 'You!' : scores.roundWinner}
+                                <p className="text-center text-sm font-bold mt-2 text-purple-600">
+                                  Round winner: {scores.roundWinner}
                                 </p>
                               )}
                               {scores.conclusion && (
@@ -527,7 +680,9 @@ export default function DebatePage() {
                       <div className="grid grid-cols-2 gap-4 mb-3">
                         {['PRO', 'CON'].map(side => (
                           <div key={side}>
-                            <p className={`font-semibold text-sm mb-2 ${side === 'PRO' ? 'text-green-600' : 'text-red-600'}`}>{side}</p>
+                            <p className={`font-semibold text-sm mb-2 ${side === 'PRO' ? 'text-green-600' : 'text-red-600'}`}>
+                              {side === 'PRO' ? displayProSide : displayConSide}
+                            </p>
                             {Object.entries(side === 'PRO' ? (scores.PRO || scores.pro || {}) : (scores.CON || scores.con || {})).map(([key, val]: any) => (
                               typeof val === 'number' && (
                                 <div key={key} className="flex items-center gap-2 mb-1">
@@ -543,7 +698,7 @@ export default function DebatePage() {
                         ))}
                       </div>
                       {scores.roundWinner && (
-                        <p className={`text-center text-sm font-bold ${scores.roundWinner === 'PRO' ? 'text-green-600' : scores.roundWinner === 'CON' ? 'text-red-600' : 'text-yellow-600'}`}>
+                        <p className="text-center text-sm font-bold text-green-600">
                           Round winner: {scores.roundWinner}
                         </p>
                       )}
@@ -560,42 +715,57 @@ export default function DebatePage() {
               <div className="text-center py-8">
                 <div className="w-10 h-10 border-4 border-purple-600 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
                 <p className={muted}>
-                  {currentRound === 0 ? 'Starting debate...' : `Loading Round ${currentRound + 1}...`}
+                  {currentRound === 0 ? 'Analysing topic and starting debate...' : `Loading Round ${currentRound + 1}...`}
                 </p>
               </div>
             )}
 
-            {/* Final Verdict */}
             {stage === 'finished' && finalWinner && (
               <div className={`border-2 ${verdictColor} rounded-xl p-8 text-center mb-4`}>
                 <p className={`${muted} text-sm mb-2`}>Final Verdict</p>
                 <h2 className={`text-3xl font-bold mb-2 ${verdictText}`}>
-                  {finalWinner === 'DRAW' ? "It's a Draw!" :
-                   finalWinner === 'HUMAN' ? 'You Won!' :
-                   `${finalWinner} Wins!`}
+                  {finalWinner === 'Draw' ? "It's a Draw!" : finalWinner === 'You' ? 'You Won!' : `${finalWinner} Wins!`}
                 </h2>
-                <p className={`${muted}`}>Based on cumulative judge scores across all 4 rounds</p>
+                <p className={muted}>Based on cumulative judge scores across all 4 rounds</p>
               </div>
             )}
 
-            {/* Final Conclusion */}
             {stage === 'finished' && (
               <div className={`border ${border} rounded-xl p-6 mb-8`}>
-                <p className="font-bold mb-3">Final Conclusion</p>
+                <p className="font-bold mb-3 text-lg">Final Conclusion</p>
                 {conclusionLoading ? (
                   <div className="text-center py-4">
                     <div className="w-6 h-6 border-4 border-purple-600 border-t-transparent rounded-full animate-spin mx-auto mb-2"></div>
                     <p className={`${muted} text-sm`}>Generating final conclusion...</p>
                   </div>
+                ) : finalConclusion ? (
+                  <div className="space-y-2">
+                    {finalConclusion.split('\n').filter(line => line.trim()).map((line, i) => {
+                      if (line.startsWith('Winner:')) {
+                        return <p key={i} className="font-bold text-purple-600 text-base">{line}</p>
+                      } else if (line.endsWith(':')) {
+                        return <p key={i} className={`font-bold ${text} mt-3`}>{line}</p>
+                      } else if (line.startsWith('-')) {
+                        return <p key={i} className={`${muted} text-sm ml-3`}>{line}</p>
+                      } else {
+                        return <p key={i} className={`${muted} text-sm`}>{line}</p>
+                      }
+                    })}
+                  </div>
                 ) : (
-                  <p className={`${muted} leading-relaxed`}>{finalConclusion}</p>
+                  <p className={`${muted} text-sm`}>No conclusion available.</p>
                 )}
-                <button onClick={resetDebate} className="mt-6 w-full bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 px-8 rounded-xl">
-                  Start New Debate
-                </button>
+                <div className="mt-6 flex gap-3">
+                  <button onClick={copyLink} className={`flex-1 flex items-center justify-center gap-2 py-3 rounded-xl border ${border} ${card} font-semibold text-sm hover:border-purple-400 transition-colors`}>
+                    <Copy size={14} />
+                    {copied ? 'Copied!' : 'Copy Share Link'}
+                  </button>
+                  <button onClick={resetDebate} className="flex-1 bg-purple-600 hover:bg-purple-700 text-white font-bold py-3 rounded-xl text-sm">
+                    Start New Debate
+                  </button>
+                </div>
               </div>
             )}
-
           </div>
         )}
       </div>
